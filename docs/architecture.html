@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ambi Self-working 架构</title>
+<style>
+  :root { --canvas:#f5f2ef; --card:#fff; --ink:#152b2d; --muted:#71717a; --accent:#2d5a4a;
+          --border:#dedee0; --sep:#e4e4e7; --danger:#ba1a1a; --radius:12px; }
+  *{box-sizing:border-box} body{margin:0;background:var(--canvas);color:var(--ink);
+    font:15px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Noto Sans SC",sans-serif}
+  main{max-width:960px;margin:0 auto;padding:40px 20px}
+  h1{font-size:26px;margin:0 0 4px} .sub{color:var(--muted);font-size:14px;margin-bottom:24px}
+  h2{font-size:19px;margin:32px 0 10px;color:var(--accent)} h3{font-size:16px;margin:20px 0 6px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
+        padding:20px 24px;margin:14px 0;box-shadow:0 1px 2px rgba(21,43,45,.05)}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;display:block;overflow-x:auto}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--sep);vertical-align:top}
+  th{color:var(--muted);font-weight:600;background:#fafaf9}
+  code{background:#eee9e2;border-radius:4px;padding:1px 5px;font-size:12.5px}
+  pre{background:#1f2a28;color:#e8efe9;border-radius:8px;padding:14px 16px;overflow-x:auto;font-size:12.5px;line-height:1.6}
+  pre code{background:none;color:inherit;padding:0}
+  a{color:var(--accent)}
+  ol,ul{padding-left:22px}
+</style>
+</head>
+<body>
+<main>
+<h1>Ambi Self-working 架构</h1>
+<p class="sub">定位 · 消息流转 · 模块边界 · 关键设计决策 · 迭代路线（当前状态：骨架，流水线阶段为 stub）</p>
+
+<div class="card">
+<h2 style="margin-top:0">定位</h2>
+<p>Self-working 是 Ambi 的自动化编排服务：把"人肉修 bug"变成流水线——外部系统（Linear / Bug 系统）产生工单，中枢 MQ 分发，worker 自动备环境、复现、修复、验证、回写。后续迭代到自动对接 / 实现新 feature。</p>
+<p>它是<strong>控制面</strong>：自己不承载业务，只编排别人（ambi-server / ambi-agent / ambi-infra / ambi-mobile）。</p>
+</div>
+
+<div class="card">
+<h2 style="margin-top:0">整体流程</h2>
+<pre><code>┌─────────┐  webhook / 轮询   ┌────────────┐   publish   ┌───────────┐
+│ Linear   │ ───────────────→ │ connectors │ ──────────→ │  dispatch  │
+│ Bug 系统 │ ←─────────────── │  (双向)    │             │ (中枢 MQ)  │
+└─────────┘    结果回写       └────────────┘             └─────┬─────┘
+                                                              │ consume
+                                                              ▼
+                                                       ┌────────────┐
+                                                       │   worker   │
+                                                       │  pipeline  │
+                                                       └─────┬──────┘
+                                         prepare_environment │ reproduce → fix → verify → report
+                                                              ▼
+                                              ┌───────────────────────────────┐
+                                              │          environment          │
+                                              │ cloud:  infra → server → agent │
+                                              │ mobile: phone → watch          │
+                                              └───────────────────────────────┘</code></pre>
+<p>一个 WorkItem 的生命周期：<code>queued → running → succeeded / failed</code>，各阶段明细记录在 <code>WorkResult.stages</code>。</p>
+</div>
+
+<div class="card">
+<h2 style="margin-top:0">模块边界</h2>
+<table>
+<tr><th style="min-width:180px">模块</th><th>该干什么</th><th>不该干什么</th></tr>
+<tr><td><code>app/api</code></td><td>路由 / 协议 / 参数校验</td><td>业务逻辑</td></tr>
+<tr><td><code>app/services/dispatch</code></td><td>消息契约（WorkItem/WorkResult）+ 投递/消费（broker）</td><td>理解业务、执行任务</td></tr>
+<tr><td><code>app/services/connectors</code></td><td>外部事项 ↔ WorkItem/WorkResult 的双向转换</td><td>投递消息（由调用方走 worker.submit）、执行任务</td></tr>
+<tr><td><code>app/services/environment</code></td><td>各服务的生命周期（start/stop/status）与整环境编排顺序</td><td>跑测试、改代码</td></tr>
+<tr><td><code>app/services/worker</code></td><td>submit 入口、消费循环、流水线阶段编排、状态登记</td><td>环境细节（委托 environment）、外部系统细节（委托 connectors）</td></tr>
+<tr><td><code>app/core</code></td><td>配置、异常/信封</td><td>业务逻辑</td></tr>
+</table>
+<p>依赖方向：<code>api → services</code>；services 内 <code>worker → dispatch/environment/connectors</code>，<code>connectors → dispatch</code>，<code>environment/dispatch</code> 不依赖任何兄弟域。<strong>dispatch 是共享契约层，禁止反向依赖。</strong></p>
+</div>
+
+<div class="card">
+<h2 style="margin-top:0">关键设计决策</h2>
+<ul>
+<li><strong>MQ 先 in-memory</strong>：<code>MessageBroker</code> 是抽象，<code>InMemoryBroker</code> 供单实例/本地/测试用。真实 MQ（Redis / Kafka / Pub-Sub）选型落定后新增实现，<code>get_broker()</code> 按 <code>MQ_BACKEND</code> 切换，业务代码零改动。</li>
+<li><strong>状态登记在 runner 内存态</strong>：单进程够用；多 worker / 分布式时挪到共享存储（届时 QUEUED 登记与消费确认语义一并重做）。</li>
+<li><strong>流水线按 WorkItemType 路由</strong>：当前只有 <code>fix_bug</code>（五阶段）；<code>implement_feature</code> 是下一个迭代，新增一条 pipeline 即可。</li>
+<li><strong>环境启动顺序编码在 manager</strong>：infra → server → agent → phone → watch，逆序回收。</li>
+</ul>
+</div>
+
+<div class="card">
+<h2 style="margin-top:0">迭代路线</h2>
+<ol>
+<li><strong>骨架</strong>（当前）：链路端到端可跑，流水线阶段全为 stub。</li>
+<li><strong>环境编排</strong>：实现各 provisioner（本地进程 / 云端资源两种形态），打通 <code>prepare_environment</code> 阶段。</li>
+<li><strong>外部接入</strong>：Linear webhook 签名校验 + 事件过滤 + 轮询兜底；Bug 系统选型与接入。</li>
+<li><strong>修复流水线</strong>：reproduce（跑测试/复现脚本）、fix（调 coding agent 产出分支+提交）、verify（回归）、report（回写）。</li>
+<li><strong>Feature 自动化</strong>：新增 <code>implement_feature</code> 类型与流水线，从修 bug 走向写新 feature 并跑通自动化。</li>
+</ol>
+</div>
+
+<div class="card">
+<h2 style="margin-top:0">待定决策（实现对应模块前需落定）</h2>
+<ul>
+<li>真实 MQ 选型（Redis Stream / Kafka / Cloud Pub-Sub），以及消费确认 / 重试 / 死信语义</li>
+<li>Bug 系统是哪个，事件模型长什么样</li>
+<li>coding agent 的形态：本机 Claude Code 进程 / 云端 sandbox，以及产物（PR？直接提交？）</li>
+<li>环境形态：本地进程拉起 vs 云端隔离环境（每个 WorkItem 一套 or 复用池）</li>
+</ul>
+</div>
+
+</main>
+</body>
+</html>
