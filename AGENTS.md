@@ -22,6 +22,7 @@ make check   # = lint + test
 
 | 模块 | 职责 | 状态 |
 | :-- | :-- | :-- |
+| `app/core/llm/` | 跨 SDK LLM 抽象 + Claude Agent SDK 封装（迁自 ambi-agent，chat_id→session_key、支持按 job 覆盖 cwd） | ✅ 可用；fix 阶段接入待做 |
 | `app/services/dispatch/` | 消息契约（WorkItem/WorkResult）+ MQ 抽象 | ✅ in-memory 实现可用；真实 MQ 待选型 |
 | `app/services/environment/` | 整环境编排（云端三件套 + 移动端） | 🚧 契约就绪，各 provisioner 的 start/stop 待实现 |
 | `app/services/connectors/` | Linear / Bug 系统双向接入 | 🚧 webhook 最小解析可用；轮询、签名校验、结果回写待实现 |

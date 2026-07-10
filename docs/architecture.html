@@ -67,6 +67,7 @@
 <tr><td><code>app/services/environment</code></td><td>各服务的生命周期（start/stop/status）与整环境编排顺序</td><td>跑测试、改代码</td></tr>
 <tr><td><code>app/services/worker</code></td><td>submit 入口、消费循环、流水线阶段编排、状态登记</td><td>环境细节（委托 environment）、外部系统细节（委托 connectors）</td></tr>
 <tr><td><code>app/core</code></td><td>配置、异常/信封</td><td>业务逻辑</td></tr>
+<tr><td><code>app/core/llm</code></td><td>跨 SDK LLM 事件抽象（ToolSpec/LLMEvent）+ Claude Agent SDK 常驻客户端（session/options/hooks/translator，迁自 ambi-agent）</td><td>流水线编排（fix 等阶段是 worker 调它，不反向）</td></tr>
 </table>
 <p>依赖方向：<code>api → services</code>；services 内 <code>worker → dispatch/environment/connectors</code>，<code>connectors → dispatch</code>，<code>environment/dispatch</code> 不依赖任何兄弟域。<strong>dispatch 是共享契约层，禁止反向依赖。</strong></p>
 </div>
@@ -78,6 +79,7 @@
 <li><strong>状态登记在 runner 内存态</strong>：单进程够用；多 worker / 分布式时挪到共享存储（届时 QUEUED 登记与消费确认语义一并重做）。</li>
 <li><strong>流水线按 WorkItemType 路由</strong>：当前只有 <code>fix_bug</code>（五阶段）；<code>implement_feature</code> 是下一个迭代，新增一条 pipeline 即可。</li>
 <li><strong>环境启动顺序编码在 manager</strong>：infra → server → agent → phone → watch，逆序回收。</li>
+<li><strong>coding agent 运行时迁自 ambi-agent</strong>：<code>app/core/llm/</code> 原样保留其事件抽象与 Claude SDK 封装（prompt cache、去重兜底、PreToolUse 防护 hook 等生产验证过的逻辑），只做三处适配——chat_id→session_key（job 维度）、去掉 composio/braintrust、reconnect 支持按 job 覆盖 cwd（agent 直接工作在目标仓库）。</li>
 </ul>
 </div>
 
